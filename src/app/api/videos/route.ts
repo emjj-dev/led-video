@@ -4,20 +4,72 @@ import {
   ALLOWED_EXTENSIONS,
   ALLOWED_TYPES,
   UPLOAD_DIR,
+  createVideo,
+  deleteVideo,
   ensureUploadDir,
   extensionOf,
   listVideos,
   sanitizeFilename,
+  usesCloudStorage,
 } from "@/lib/videos";
 
-const MAX_BYTES = 500 * 1024 * 1024; // 500MB
+const MAX_BYTES = 500 * 1024 * 1024;
 
 export async function GET() {
   const videos = await listVideos();
-  return Response.json({ videos });
+  return Response.json({
+    videos,
+    storage: usesCloudStorage() ? "mongodb+blob" : "local",
+  });
 }
 
 export async function POST(request: Request) {
+  const contentType = request.headers.get("content-type") || "";
+
+  // Cloud path: client already uploaded to Vercel Blob — save metadata only
+  if (contentType.includes("application/json")) {
+    const body = (await request.json()) as {
+      name?: string;
+      url?: string;
+      size?: number;
+      pathname?: string;
+    };
+
+    if (!body.url || !body.pathname || !body.name) {
+      return Response.json(
+        { error: "name, url, pathname шаардлагатай" },
+        { status: 400 },
+      );
+    }
+
+    if (!usesCloudStorage()) {
+      return Response.json(
+        { error: "MONGODB_URI Vercel env-д тохируулна уу" },
+        { status: 500 },
+      );
+    }
+
+    const video = await createVideo({
+      name: sanitizeFilename(body.name),
+      url: body.url,
+      size: Number(body.size) || 0,
+      pathname: body.pathname,
+    });
+    const videos = await listVideos();
+    return Response.json({ ok: true, video, videos }, { status: 201 });
+  }
+
+  // Local path: save file to disk (dev only)
+  if (usesCloudStorage()) {
+    return Response.json(
+      {
+        error:
+          "Vercel дээр шууд FormData upload болохгүй. Client Blob upload ашиглана.",
+      },
+      { status: 400 },
+    );
+  }
+
   const formData = await request.formData();
   const file = formData.get("video");
 
@@ -68,15 +120,9 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "id шаардлагатай" }, { status: 400 });
   }
 
-  const safeName = path.basename(id);
-  if (safeName !== id || !ALLOWED_EXTENSIONS.has(extensionOf(safeName))) {
-    return Response.json({ error: "Буруу файл" }, { status: 400 });
-  }
-
-  try {
-    await fs.unlink(path.join(UPLOAD_DIR, safeName));
-    return Response.json({ ok: true });
-  } catch {
+  const ok = await deleteVideo(id);
+  if (!ok) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }
+  return Response.json({ ok: true });
 }

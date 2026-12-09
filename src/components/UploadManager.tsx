@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { upload } from "@vercel/blob/client";
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
 import type { VideoItem } from "@/lib/videos";
 
@@ -27,9 +28,13 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
   const [dragOver, setDragOver] = useState(false);
   const [copied, setCopied] = useState(false);
   const [port, setPort] = useState("3000");
+  const [storage, setStorage] = useState<"local" | "mongodb+blob">("local");
 
   const kioskPath = "/kiosk";
   const kioskUrl = useMemo(() => {
+    if (typeof window !== "undefined" && !window.location.hostname.includes("localhost")) {
+      return `${window.location.origin}${kioskPath}`;
+    }
     if (lanIp) return `http://${lanIp}:${port}${kioskPath}`;
     if (typeof window === "undefined") return kioskPath;
     return `${window.location.origin}${kioskPath}`;
@@ -45,8 +50,12 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
     try {
       const res = await fetch("/api/videos", { cache: "no-store" });
       if (!res.ok) throw new Error("Жагсаалт авахад алдаа гарлаа");
-      const data = (await res.json()) as { videos: VideoItem[] };
+      const data = (await res.json()) as {
+        videos: VideoItem[];
+        storage?: "local" | "mongodb+blob";
+      };
       setVideos(data.videos);
+      if (data.storage) setStorage(data.storage);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Алдаа гарлаа");
@@ -73,6 +82,39 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
     setError(null);
 
     try {
+      if (storage === "mongodb+blob") {
+        const blob = await upload(`videos/${file.name}`, file, {
+          access: "public",
+          handleUploadUrl: "/api/videos/upload",
+          multipart: true,
+          onUploadProgress: (event) => {
+            setProgress(Math.round(event.percentage));
+          },
+        });
+
+        const res = await fetch("/api/videos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: file.name,
+            url: blob.url,
+            size: file.size,
+            pathname: blob.pathname,
+          }),
+        });
+
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(data.error || "MongoDB-д хадгалахад алдаа гарлаа");
+        }
+
+        const data = (await res.json()) as { videos: VideoItem[] };
+        setVideos(data.videos);
+        return;
+      }
+
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/videos");
@@ -201,7 +243,10 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
         >
           <p className="drop-title">Видео upload</p>
           <p className="drop-hint">
-            Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл
+            Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл ·{" "}
+            {storage === "mongodb+blob"
+              ? "Cloud (MongoDB + Blob)"
+              : "Local диск"}
           </p>
           <label className="btn primary file-btn">
             {uploading ? `Ачаалж байна… ${progress}%` : "Файл сонгох"}

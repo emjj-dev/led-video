@@ -1,5 +1,8 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { ObjectId, type WithId } from "mongodb";
+import { del } from "@vercel/blob";
+import { getDb, hasMongo } from "@/lib/mongodb";
 
 export const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
 
@@ -25,6 +28,15 @@ export type VideoItem = {
   url: string;
   size: number;
   createdAt: string;
+  pathname?: string;
+};
+
+type VideoDoc = {
+  name: string;
+  url: string;
+  size: number;
+  pathname: string;
+  createdAt: Date;
 };
 
 export async function ensureUploadDir() {
@@ -35,7 +47,10 @@ export function sanitizeFilename(name: string) {
   const base = path.basename(name);
   const ext = path.extname(base).toLowerCase();
   const stem = path.basename(base, path.extname(base));
-  const safeStem = stem.replace(/[^\w.-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  const safeStem = stem
+    .replace(/[^\w.-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
   const safeExt = ext.replace(/[^\w.]+/g, "") || ".mp4";
   return `${safeStem || "video"}${safeExt}`.slice(0, 120);
 }
@@ -44,7 +59,18 @@ export function extensionOf(filename: string) {
   return path.extname(filename).toLowerCase();
 }
 
-export async function listVideos(): Promise<VideoItem[]> {
+function mapDoc(doc: WithId<VideoDoc>): VideoItem {
+  return {
+    id: doc._id.toString(),
+    name: doc.name,
+    url: doc.url,
+    size: doc.size,
+    pathname: doc.pathname,
+    createdAt: doc.createdAt.toISOString(),
+  };
+}
+
+async function listLocalVideos(): Promise<VideoItem[]> {
   await ensureUploadDir();
   const files = await fs.readdir(UPLOAD_DIR);
 
@@ -67,4 +93,83 @@ export async function listVideos(): Promise<VideoItem[]> {
     (a, b) =>
       new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
   );
+}
+
+async function listMongoVideos(): Promise<VideoItem[]> {
+  const db = await getDb();
+  const docs = await db
+    .collection<VideoDoc>("videos")
+    .find({})
+    .sort({ createdAt: 1 })
+    .toArray();
+  return docs.map(mapDoc);
+}
+
+export async function listVideos(): Promise<VideoItem[]> {
+  if (hasMongo()) return listMongoVideos();
+  return listLocalVideos();
+}
+
+export async function createVideo(input: {
+  name: string;
+  url: string;
+  size: number;
+  pathname: string;
+}): Promise<VideoItem> {
+  if (!hasMongo()) {
+    throw new Error("MONGODB_URI шаардлагатай");
+  }
+
+  const db = await getDb();
+  const doc: VideoDoc = {
+    name: input.name,
+    url: input.url,
+    size: input.size,
+    pathname: input.pathname,
+    createdAt: new Date(),
+  };
+  const result = await db.collection<VideoDoc>("videos").insertOne(doc);
+  return {
+    id: result.insertedId.toString(),
+    name: doc.name,
+    url: doc.url,
+    size: doc.size,
+    pathname: doc.pathname,
+    createdAt: doc.createdAt.toISOString(),
+  };
+}
+
+export async function deleteVideo(id: string): Promise<boolean> {
+  if (hasMongo()) {
+    if (!ObjectId.isValid(id)) return false;
+    const db = await getDb();
+    const collection = db.collection<VideoDoc>("videos");
+    const doc = await collection.findOne({ _id: new ObjectId(id) });
+    if (!doc) return false;
+
+    await collection.deleteOne({ _id: doc._id });
+    if (doc.url?.includes("blob.vercel-storage.com") || doc.pathname) {
+      try {
+        await del(doc.url);
+      } catch {
+        // blob may already be gone
+      }
+    }
+    return true;
+  }
+
+  const safeName = path.basename(id);
+  if (safeName !== id || !ALLOWED_EXTENSIONS.has(extensionOf(safeName))) {
+    return false;
+  }
+  try {
+    await fs.unlink(path.join(UPLOAD_DIR, safeName));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function usesCloudStorage() {
+  return hasMongo();
 }
