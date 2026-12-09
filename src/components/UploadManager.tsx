@@ -29,6 +29,8 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
   const [copied, setCopied] = useState(false);
   const [port, setPort] = useState("3000");
   const [storage, setStorage] = useState<"local" | "mongodb+blob">("local");
+  const [blobAccess, setBlobAccess] = useState<"public" | "private">("private");
+  const [blobReady, setBlobReady] = useState(true);
 
   const kioskPath = "/kiosk";
   const kioskUrl = useMemo(() => {
@@ -53,9 +55,13 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
       const data = (await res.json()) as {
         videos: VideoItem[];
         storage?: "local" | "mongodb+blob";
+        blobAccess?: "public" | "private";
+        blobReady?: boolean;
       };
       setVideos(data.videos);
       if (data.storage) setStorage(data.storage);
+      if (data.blobAccess) setBlobAccess(data.blobAccess);
+      if (typeof data.blobReady === "boolean") setBlobReady(data.blobReady);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Алдаа гарлаа");
@@ -83,8 +89,14 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
 
     try {
       if (storage === "mongodb+blob") {
+        if (!blobReady) {
+          throw new Error(
+            "BLOB_READ_WRITE_TOKEN байхгүй. Vercel Blob-д 'Add a read-write token' чагталж Redeploy хийнэ үү.",
+          );
+        }
+
         const blob = await upload(`videos/${file.name}`, file, {
-          access: "public",
+          access: blobAccess,
           handleUploadUrl: "/api/videos/upload",
           multipart: true,
           onUploadProgress: (event) => {
@@ -245,7 +257,7 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
           <p className="drop-hint">
             Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл ·{" "}
             {storage === "mongodb+blob"
-              ? "Cloud (MongoDB + Blob)"
+              ? `Cloud · Blob ${blobAccess}${blobReady ? "" : " · TOKEN ДУТУУ"}`
               : "Local диск"}
           </p>
           <label className="btn primary file-btn">

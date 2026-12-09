@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { ObjectId, type WithId } from "mongodb";
 import { del } from "@vercel/blob";
+import { getBlobAccess } from "@/lib/blob-config";
 import { getDb, hasMongo } from "@/lib/mongodb";
 
 export const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
@@ -60,14 +61,28 @@ export function extensionOf(filename: string) {
 }
 
 function mapDoc(doc: WithId<VideoDoc>): VideoItem {
+  const id = doc._id.toString();
+  const privateStore = getBlobAccess() === "private";
   return {
-    id: doc._id.toString(),
+    id,
     name: doc.name,
-    url: doc.url,
+    // Private blobs cannot be played by raw URL — proxy through our API
+    url: privateStore ? `/api/videos/stream/${id}` : doc.url,
     size: doc.size,
     pathname: doc.pathname,
     createdAt: doc.createdAt.toISOString(),
   };
+}
+
+export async function getVideoById(id: string): Promise<(VideoItem & { blobUrl: string }) | null> {
+  if (!hasMongo() || !ObjectId.isValid(id)) return null;
+  const db = await getDb();
+  const doc = await db.collection<VideoDoc>("videos").findOne({
+    _id: new ObjectId(id),
+  });
+  if (!doc) return null;
+  const mapped = mapDoc(doc);
+  return { ...mapped, blobUrl: doc.url };
 }
 
 async function listLocalVideos(): Promise<VideoItem[]> {

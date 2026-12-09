@@ -1,5 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { getBlobAccess, hasBlobToken } from "@/lib/blob-config";
 import {
   ALLOWED_EXTENSIONS,
   ALLOWED_TYPES,
@@ -20,6 +21,8 @@ export async function GET() {
   return Response.json({
     videos,
     storage: usesCloudStorage() ? "mongodb+blob" : "local",
+    blobAccess: getBlobAccess(),
+    blobReady: hasBlobToken(),
   });
 }
 
