@@ -1,7 +1,6 @@
 import UploadManager from "@/components/UploadManager";
-import { getLanIPv4 } from "@/lib/network";
 
 export default function Home() {
-  const lanIp = getLanIPv4();
-  return <UploadManager lanIp={lanIp} />;
+  // Don't pass server LAN IP — it mismatches browser origin on Vercel (React #418)
+  return <UploadManager />;
 }

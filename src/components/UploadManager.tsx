@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { upload } from "@vercel/blob/client";
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useState, type DragEvent } from "react";
+import { makeUploadPathname } from "@/lib/video-shared";
 import type { VideoItem } from "@/lib/videos";
 
 function formatSize(bytes: number) {
@@ -15,11 +16,7 @@ function playHref(id: string) {
   return `/play?v=${encodeURIComponent(id)}&muted=1`;
 }
 
-type UploadManagerProps = {
-  lanIp?: string | null;
-};
-
-export default function UploadManager({ lanIp = null }: UploadManagerProps) {
+export default function UploadManager() {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -27,25 +24,18 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [port, setPort] = useState("3000");
   const [storage, setStorage] = useState<"local" | "mongodb+blob">("local");
-  const [blobAccess, setBlobAccess] = useState<"public" | "private">("private");
-  const [blobReady, setBlobReady] = useState(true);
+  const [blobAccess, setBlobAccess] = useState<"public" | "private">("public");
+  const [blobReady, setBlobReady] = useState(false);
+  // Set after mount to avoid SSR/client text mismatch (React #418)
+  const [kioskUrl, setKioskUrl] = useState("/kiosk");
+  const [mounted, setMounted] = useState(false);
 
   const kioskPath = "/kiosk";
-  const kioskUrl = useMemo(() => {
-    if (typeof window !== "undefined" && !window.location.hostname.includes("localhost")) {
-      return `${window.location.origin}${kioskPath}`;
-    }
-    if (lanIp) return `http://${lanIp}:${port}${kioskPath}`;
-    if (typeof window === "undefined") return kioskPath;
-    return `${window.location.origin}${kioskPath}`;
-  }, [lanIp, port]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      setPort(window.location.port || "3000");
-    }
+    setMounted(true);
+    setKioskUrl(`${window.location.origin}${kioskPath}`);
   }, []);
 
   const loadVideos = useCallback(async () => {
@@ -95,10 +85,15 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
           );
         }
 
-        const blob = await upload(`videos/${file.name}`, file, {
+        // ASCII-only pathname — Cyrillic/spaces break Blob MPU (looks like CORS)
+        const pathname = makeUploadPathname(file.name);
+        const useMultipart = file.size > 4.5 * 1024 * 1024;
+
+        const blob = await upload(pathname, file, {
           access: blobAccess,
           handleUploadUrl: "/api/videos/upload",
-          multipart: true,
+          multipart: useMultipart,
+          contentType: file.type || "video/mp4",
           onUploadProgress: (event) => {
             setProgress(Math.round(event.percentage));
           },
@@ -161,7 +156,14 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
         xhr.send(body);
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload амжилтгүй");
+      const message = err instanceof Error ? err.message : "Upload амжилтгүй";
+      if (/cors|access|private|public/i.test(message)) {
+        setError(
+          `${message} — Blob store Access (${blobAccess}) таарахгүй байж магадгүй. Public store + BLOB_ACCESS=public шалгана уу.`,
+        );
+      } else {
+        setError(message);
+      }
     } finally {
       setUploading(false);
       setProgress(0);
@@ -213,9 +215,11 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
           <p className="drop-hint">
             Fully Kiosk Start URL · өөрчлөгдөхгүй · бүх бичлэг loop
           </p>
-          <code className="kiosk-link">{kioskUrl}</code>
+          <code className="kiosk-link" suppressHydrationWarning>
+            {mounted ? kioskUrl : "/kiosk"}
+          </code>
           <p className="drop-hint">
-            Tablet/TV энэ компьютертэй ижил Wi‑Fi дээр байх ёстой.
+            Tablet/TV энэ сайттай ижил сүлжээ/URL ашиглана.
           </p>
           <div className="row-actions">
             <button
@@ -255,10 +259,14 @@ export default function UploadManager({ lanIp = null }: UploadManagerProps) {
         >
           <p className="drop-title">Видео upload</p>
           <p className="drop-hint">
-            Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл ·{" "}
-            {storage === "mongodb+blob"
-              ? `Cloud · Blob ${blobAccess}${blobReady ? "" : " · TOKEN ДУТУУ"}`
-              : "Local диск"}
+            Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл
+            {mounted
+              ? ` · ${
+                  storage === "mongodb+blob"
+                    ? `Cloud · Blob ${blobAccess}${blobReady ? "" : " · TOKEN ДУТУУ"}`
+                    : "Local диск"
+                }`
+              : ""}
           </p>
           <label className="btn primary file-btn">
             {uploading ? `Ачаалж байна… ${progress}%` : "Файл сонгох"}

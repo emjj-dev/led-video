@@ -15,9 +15,12 @@ export async function POST(request: Request) {
           "video/quicktime",
           "video/x-msvideo",
           "video/avi",
+          "video/x-m4v",
+          "application/octet-stream",
         ],
         maximumSizeInBytes: 500 * 1024 * 1024,
-        addRandomSuffix: true,
+        // pathname already unique from client
+        addRandomSuffix: false,
         allowOverwrite: false,
       }),
       onUploadCompleted: async () => {
