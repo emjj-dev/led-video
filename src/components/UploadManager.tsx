@@ -1,0 +1,280 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import type { VideoItem } from "@/lib/videos";
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function playHref(id: string) {
+  return `/play?v=${encodeURIComponent(id)}&muted=1`;
+}
+
+type UploadManagerProps = {
+  lanIp?: string | null;
+};
+
+export default function UploadManager({ lanIp = null }: UploadManagerProps) {
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [port, setPort] = useState("3000");
+
+  const kioskPath = "/kiosk";
+  const kioskUrl = useMemo(() => {
+    if (lanIp) return `http://${lanIp}:${port}${kioskPath}`;
+    if (typeof window === "undefined") return kioskPath;
+    return `${window.location.origin}${kioskPath}`;
+  }, [lanIp, port]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setPort(window.location.port || "3000");
+    }
+  }, []);
+
+  const loadVideos = useCallback(async () => {
+    try {
+      const res = await fetch("/api/videos", { cache: "no-store" });
+      if (!res.ok) throw new Error("Жагсаалт авахад алдаа гарлаа");
+      const data = (await res.json()) as { videos: VideoItem[] };
+      setVideos(data.videos);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Алдаа гарлаа");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadVideos();
+  }, [loadVideos]);
+
+  async function uploadFile(file: File) {
+    if (
+      !file.type.startsWith("video/") &&
+      !/\.(mp4|webm|mov|avi|ogg)$/i.test(file.name)
+    ) {
+      setError("Зөвхөн видео файл оруулна уу");
+      return;
+    }
+
+    setUploading(true);
+    setProgress(0);
+    setError(null);
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/videos");
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            setProgress(Math.round((event.loaded / event.total) * 100));
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              const data = JSON.parse(xhr.responseText) as {
+                videos: VideoItem[];
+              };
+              setVideos(data.videos);
+              resolve();
+            } catch {
+              reject(new Error("Хариу уншихад алдаа гарлаа"));
+            }
+          } else {
+            try {
+              const data = JSON.parse(xhr.responseText) as { error?: string };
+              reject(new Error(data.error || "Upload амжилтгүй"));
+            } catch {
+              reject(new Error("Upload амжилтгүй"));
+            }
+          }
+        };
+        xhr.onerror = () => reject(new Error("Сүлжээний алдаа"));
+        const body = new FormData();
+        body.append("video", file);
+        xhr.send(body);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload амжилтгүй");
+    } finally {
+      setUploading(false);
+      setProgress(0);
+    }
+  }
+
+  async function removeVideo(id: string) {
+    const res = await fetch(`/api/videos?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      setError("Устгахад алдаа гарлаа");
+      return;
+    }
+    setVideos((prev) => prev.filter((v) => v.id !== id));
+  }
+
+  function onDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragOver(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) void uploadFile(file);
+  }
+
+  return (
+    <div className="video-shell">
+      <header className="topbar">
+        <div>
+          <p className="brand">LED Video</p>
+          <p className="tagline">
+            Play дарахад бүх бичлэг дарааллаараа loop явна
+          </p>
+        </div>
+        <div className="top-actions">
+          <Link
+            className="btn primary"
+            href={kioskPath}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Kiosk
+          </Link>
+        </div>
+      </header>
+
+      <section className="panel">
+        <div className="kiosk-card">
+          <p className="drop-title">Fully Kiosk линк</p>
+          <p className="drop-hint">
+            Fully Kiosk Start URL · өөрчлөгдөхгүй · бүх бичлэг loop
+          </p>
+          <code className="kiosk-link">{kioskUrl}</code>
+          <p className="drop-hint">
+            Tablet/TV энэ компьютертэй ижил Wi‑Fi дээр байх ёстой.
+          </p>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(kioskUrl);
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1500);
+                } catch {
+                  setError("Clipboard хуулахад алдаа гарлаа");
+                }
+              }}
+            >
+              {copied ? "Хуулагдлаа" : "Линк хуулах"}
+            </button>
+            <Link
+              className="btn ghost"
+              href={kioskPath}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Нээх
+            </Link>
+          </div>
+        </div>
+
+        <div
+          className={`dropzone ${dragOver ? "active" : ""} ${uploading ? "busy" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={onDrop}
+        >
+          <p className="drop-title">Видео upload</p>
+          <p className="drop-hint">
+            Чирж оруулах эсвэл сонгох · mp4, webm, mov · 500MB хүртэл
+          </p>
+          <label className="btn primary file-btn">
+            {uploading ? `Ачаалж байна… ${progress}%` : "Файл сонгох"}
+            <input
+              type="file"
+              accept="video/*,.mp4,.webm,.mov,.avi,.ogg"
+              disabled={uploading}
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void uploadFile(file);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          {uploading && (
+            <div className="progress-track" aria-hidden>
+              <div className="progress-fill" style={{ width: `${progress}%` }} />
+            </div>
+          )}
+        </div>
+
+        {error && <p className="error">{error}</p>}
+
+        <div className="list-head">
+          <h2>Бичлэгүүд ({videos.length})</h2>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => void loadVideos()}
+          >
+            Шинэчлэх
+          </button>
+        </div>
+
+        {loading ? (
+          <p className="muted">Уншиж байна…</p>
+        ) : videos.length === 0 ? (
+          <p className="muted">Одоогоор бичлэг алга.</p>
+        ) : (
+          <ul className="playlist">
+            {videos.map((video, index) => (
+              <li key={video.id} className="playlist-row">
+                <div className="play-item static">
+                  <span className="idx">{index + 1}</span>
+                  <span className="meta">
+                    <strong>{video.name}</strong>
+                    <small>{formatSize(video.size)}</small>
+                  </span>
+                </div>
+                <div className="row-actions">
+                  <Link
+                    className="btn primary"
+                    href={playHref(video.id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Play
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => void removeVideo(video.id)}
+                    aria-label="Устгах"
+                  >
+                    Устгах
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
