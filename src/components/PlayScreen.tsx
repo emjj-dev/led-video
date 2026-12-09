@@ -18,6 +18,10 @@ export default function PlayScreen({
   initialVideos = [],
 }: PlayScreenProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const videosRef = useRef<VideoItem[]>(initialVideos);
+  const indexRef = useRef(0);
+  const advancingRef = useRef(false);
+
   const [videos, setVideos] = useState<VideoItem[]>(initialVideos);
   const [index, setIndex] = useState(() => {
     const found = initialVideos.findIndex((v) => v.id === id);
@@ -30,6 +34,9 @@ export default function PlayScreen({
   const [playError, setPlayError] = useState<string | null>(null);
   const [isMuted] = useState(muted);
 
+  indexRef.current = index;
+  videosRef.current = videos;
+
   const refreshPlaylist = useCallback(async () => {
     try {
       const res = await fetch("/api/videos", { cache: "no-store" });
@@ -41,30 +48,23 @@ export default function PlayScreen({
         return;
       }
 
-      setVideos((prev) => {
-        const same =
-          prev.length === data.videos.length &&
-          prev.every((v, i) => v.id === data.videos[i]?.id);
-        return same ? prev : data.videos;
-      });
+      setVideos(data.videos);
+      videosRef.current = data.videos;
       setError(null);
       setIndex((prev) => {
-        if (data.videos[prev]) return prev;
-        return 0;
+        const next = data.videos[prev] ? prev : 0;
+        indexRef.current = next;
+        return next;
       });
     } catch {
       // keep playing current list
     }
   }, []);
 
+  // Always refresh once on mount (SSR list can be stale / incomplete on kiosk)
   useEffect(() => {
-    if (initialVideos.length > 0) {
-      setLoading(false);
-      return;
-    }
-
     let cancelled = false;
-    async function load() {
+    async function boot() {
       try {
         const res = await fetch("/api/videos", { cache: "no-store" });
         if (!res.ok) throw new Error("Жагсаалт авахад алдаа гарлаа");
@@ -78,18 +78,21 @@ export default function PlayScreen({
         }
 
         const found = data.videos.findIndex((v) => v.id === id);
+        const start = found >= 0 ? found : 0;
         setVideos(data.videos);
-        setIndex(found >= 0 ? found : 0);
+        videosRef.current = data.videos;
+        setIndex(start);
+        indexRef.current = start;
         setError(null);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && initialVideos.length === 0) {
           setError(err instanceof Error ? err.message : "Алдаа гарлаа");
         }
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-    void load();
+    void boot();
     return () => {
       cancelled = true;
     };
@@ -99,32 +102,78 @@ export default function PlayScreen({
     if (!kiosk) return;
     const timer = window.setInterval(() => {
       void refreshPlaylist();
-    }, 30_000);
+    }, 10_000);
     return () => window.clearInterval(timer);
   }, [kiosk, refreshPlaylist]);
 
   const current = videos[index] ?? null;
 
-  const tryPlay = useCallback(async () => {
+  const playNext = useCallback(() => {
+    const list = videosRef.current;
+    if (list.length === 0 || advancingRef.current) return;
+    advancingRef.current = true;
+    const next = (indexRef.current + 1) % list.length;
+    indexRef.current = next;
+    setIndex(next);
+    // allow next advance after src swap settles
+    window.setTimeout(() => {
+      advancingRef.current = false;
+    }, 1200);
+  }, []);
+
+  // Explicit load+play whenever the current item changes (Android WebView needs this)
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !current) return;
+
+    advancingRef.current = false;
+    setPlayError(null);
+
+    el.muted = true;
+    el.defaultMuted = true;
+    el.setAttribute("muted", "");
+    el.setAttribute("playsinline", "");
+    el.setAttribute("webkit-playsinline", "");
+
+    // cache-bust for Fully Kiosk aggressive caching
+    const src = kiosk
+      ? `${current.url}${current.url.includes("?") ? "&" : "?"}k=${encodeURIComponent(current.id)}`
+      : current.url;
+
+    el.src = src;
+    el.load();
+
+    const tryPlay = () => {
+      el.muted = true;
+      void el.play().catch(() => {
+        if (!kiosk) {
+          setPlayError(
+            "Автомат тоглуулалт блоклогдсон. Video controls-оор Play дарна уу.",
+          );
+        }
+      });
+    };
+
+    tryPlay();
+    const t1 = window.setTimeout(tryPlay, 250);
+    const t2 = window.setTimeout(tryPlay, 1000);
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [current?.id, current?.url, kiosk]);
+
+  const onTimeUpdate = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
-    el.muted = isMuted;
-    try {
-      await el.play();
-      setPlayError(null);
-    } catch {
-      setPlayError("Автомат тоглуулалт блоклогдсон. Video controls-оор Play дарна уу.");
+    const { duration, currentTime } = el;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    // Fully Kiosk / Android often skips the ended event — advance near the end
+    if (duration - currentTime <= 0.35) {
+      playNext();
     }
-  }, [isMuted]);
-
-  useEffect(() => {
-    setPlayError(null);
-  }, [current?.id]);
-
-  const playNext = useCallback(() => {
-    if (videos.length === 0) return;
-    setIndex((prev) => (prev + 1) % videos.length);
-  }, [videos.length]);
+  }, [playNext]);
 
   if (loading) {
     return (
@@ -171,32 +220,30 @@ export default function PlayScreen({
 
       <section className="stage play-stage">
         <div className="player-frame">
+          {kiosk && (
+            <div className="kiosk-badge" aria-hidden>
+              {index + 1}/{videos.length}
+            </div>
+          )}
           <video
-            key={current.id}
             ref={videoRef}
             className="player"
-            src={current.url}
             autoPlay
-            muted={isMuted}
+            muted
             playsInline
             preload="auto"
-            controls
+            controls={!kiosk}
             controlsList="nodownload"
-            onLoadedData={() => {
-              void tryPlay();
-            }}
-            onCanPlay={() => {
-              void tryPlay();
-            }}
             onEnded={playNext}
+            onTimeUpdate={onTimeUpdate}
             onError={() => {
-              window.setTimeout(playNext, 800);
-              setPlayError(`Видео ачаалахад алдаа: ${current.url}`);
+              setPlayError(`Видео алдаа: ${current.name}`);
+              window.setTimeout(playNext, 1000);
             }}
           />
         </div>
 
-        {playError && <p className="play-banner">{playError}</p>}
+        {!kiosk && playError && <p className="play-banner">{playError}</p>}
       </section>
     </div>
   );
