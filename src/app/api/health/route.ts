@@ -32,9 +32,9 @@ export async function GET() {
       tokenConfigured: hasBlobToken(),
       access: getBlobAccess(),
       tip:
-        getBlobAccess() === "private"
-          ? "Private store OK. LED-д илүү сайн: Public store үүсгээд BLOB_ACCESS=public тавь."
-          : "Public store — видео URL шууд тоглоно.",
+        getBlobAccess() === "public"
+          ? "Public store — put/upload access:'public' шиг шууд URL-ээр тоглоно."
+          : "Private store. LED-д Public store үүсгээд BLOB_ACCESS=public тавь.",
     },
   });
 }
