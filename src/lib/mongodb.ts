@@ -1,6 +1,12 @@
 import { MongoClient, type Db } from "mongodb";
 
-const uri = process.env.MONGODB_URI;
+function cleanEnv(value: string | undefined) {
+  if (!value) return undefined;
+  return value.trim().replace(/^["']|["']$/g, "");
+}
+
+const uri = cleanEnv(process.env.MONGODB_URI);
+const dbName = cleanEnv(process.env.MONGODB_DB) || "led-video";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -17,10 +23,18 @@ export async function getDb(): Promise<Db> {
   }
 
   if (!global._mongoClientPromise) {
-    const client = new MongoClient(uri);
-    global._mongoClientPromise = client.connect();
+    const client = new MongoClient(uri, {
+      maxPoolSize: 5,
+      minPoolSize: 0,
+      serverSelectionTimeoutMS: 15_000,
+      connectTimeoutMS: 15_000,
+    });
+    global._mongoClientPromise = client.connect().catch((error) => {
+      global._mongoClientPromise = undefined;
+      throw error;
+    });
   }
 
   const client = await global._mongoClientPromise;
-  return client.db(process.env.MONGODB_DB || "led-video");
+  return client.db(dbName);
 }

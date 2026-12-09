@@ -13,7 +13,10 @@ export async function GET() {
       videoCount = videos.length;
       mongoOk = true;
     } catch (error) {
-      mongoError = error instanceof Error ? error.message : "MongoDB алдаа";
+      const message = error instanceof Error ? error.message : "MongoDB алдаа";
+      mongoError = message.includes("SSL") || message.includes("tlsv1")
+        ? `${message} | Atlas → Network Access → 0.0.0.0/0 Allow from Anywhere нэмнэ үү`
+        : message;
     }
   }
 
