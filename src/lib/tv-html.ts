@@ -52,30 +52,9 @@ export async function buildTvHtml() {
       z-index: 1;
     }
     #badge {
-      position: absolute; left: 12px; right: 12px; bottom: 14px; z-index: 2;
-      display: flex; align-items: center; gap: 10px;
-      max-width: calc(100vw - 24px);
-      background: rgba(0,0,0,.62); padding: 10px 14px;
-      border-radius: 12px; font-size: 18px; line-height: 1.3;
-      pointer-events: none;
-    }
-    #badge .now {
-      flex: 0 0 auto;
-      background: #5dffc2; color: #04130e;
-      font-weight: 800; font-size: 14px;
-      padding: 4px 8px; border-radius: 8px;
-      letter-spacing: 0.02em;
-    }
-    #badge .meta {
-      min-width: 0; flex: 1 1 auto;
-      display: flex; flex-direction: column; gap: 2px;
-    }
-    #badge .idx {
-      font-size: 13px; opacity: 0.8; font-weight: 600;
-    }
-    #badge .name {
-      font-size: 18px; font-weight: 700;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      position: absolute; top: 12px; right: 12px; z-index: 2;
+      background: rgba(0,0,0,.55); padding: 6px 10px;
+      border-radius: 999px; font-size: 14px;
     }
     #msg, #tap {
       position: absolute; inset: 0; z-index: 3;
@@ -93,13 +72,7 @@ export async function buildTvHtml() {
 </head>
 <body>
   <div id="wrap">
-    <div id="badge">
-      <span class="now">NOW</span>
-      <span class="meta">
-        <span class="idx" id="badgeIdx">0/0</span>
-        <span class="name" id="badgeName">—</span>
-      </span>
-    </div>
+    <div id="badge">...</div>
     <video id="playerA" class="active" playsinline webkit-playsinline muted autoplay preload="auto"></video>
     <video id="playerB" class="idle" playsinline webkit-playsinline muted preload="auto"></video>
     <button id="tap" type="button">Тоглуулах · Play</button>
@@ -123,8 +96,7 @@ export async function buildTvHtml() {
       document.getElementById('playerA'),
       document.getElementById('playerB')
     ];
-    var badgeIdx = document.getElementById('badgeIdx');
-    var badgeName = document.getElementById('badgeName');
+    var badge = document.getElementById('badge');
     var tap = document.getElementById('tap');
     var msg = document.getElementById('msg');
     var msgText = document.getElementById('msgText');
@@ -155,21 +127,25 @@ export async function buildTvHtml() {
     }
     function hideMsg() { msg.style.display = 'none'; }
 
-    function displayName(name) {
-      var n = String(name || '').replace(/^\d+-/, '');
-      n = n.replace(/_/g, ' ').replace(/\.mp4$/i, '').trim();
-      return n || 'Бичлэг';
+    function updateBadge() {
+      badge.textContent = videos.length ? ((index + 1) + '/' + videos.length) : '0/0';
     }
 
-    function updateBadge() {
-      if (!videos.length) {
-        badgeIdx.textContent = '0/0';
-        badgeName.textContent = 'Бичлэг байхгүй';
-        return;
-      }
-      var v = videos[index] || {};
-      badgeIdx.textContent = (index + 1) + ' / ' + videos.length;
-      badgeName.textContent = displayName(v.name);
+    function reportNowPlaying() {
+      if (!videos.length || !videos[index]) return;
+      try {
+        fetch('/api/now-playing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoId: videos[index].id,
+            name: videos[index].name || '',
+            index: index,
+            total: videos.length
+          }),
+          keepalive: true
+        }).catch(function () {});
+      } catch (e) {}
     }
 
     function normalize(list) {
@@ -229,6 +205,7 @@ export async function buildTvHtml() {
       }
       index = ((i % videos.length) + videos.length) % videos.length;
       updateBadge();
+      reportNowPlaying();
       hideMsg();
       tap.style.display = 'none';
 
@@ -373,10 +350,16 @@ export async function buildTvHtml() {
         if (index >= videos.length) playAt(0, false);
         else {
           updateBadge();
+          reportNowPlaying();
           warmNext();
         }
       });
     }, 15000);
+
+    // Keep main page "now playing" fresh while the same clip runs
+    setInterval(function () {
+      if (videos.length) reportNowPlaying();
+    }, 10000);
   </script>
 </body>
 </html>`;

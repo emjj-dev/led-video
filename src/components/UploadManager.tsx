@@ -31,6 +31,13 @@ export default function UploadManager() {
   // Set after mount to avoid SSR/client text mismatch (React #418)
   const [kioskUrl, setKioskUrl] = useState("/tv");
   const [mounted, setMounted] = useState(false);
+  const [nowPlaying, setNowPlaying] = useState<{
+    videoId: string;
+    name: string;
+    index: number;
+    total: number;
+  } | null>(null);
+  const [tvLive, setTvLive] = useState(false);
 
   // Fully Kiosk must use /tv (vanilla HTML — no React)
   const kioskPath = "/tv";
@@ -62,9 +69,35 @@ export default function UploadManager() {
     }
   }, []);
 
+  const loadNowPlaying = useCallback(async () => {
+    try {
+      const res = await fetch("/api/now-playing", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        live?: boolean;
+        playing?: {
+          videoId: string;
+          name: string;
+          index: number;
+          total: number;
+        } | null;
+      };
+      setTvLive(Boolean(data.live && data.playing));
+      setNowPlaying(data.live && data.playing ? data.playing : null);
+    } catch {
+      // ignore polling errors
+    }
+  }, []);
+
   useEffect(() => {
     void loadVideos();
   }, [loadVideos]);
+
+  useEffect(() => {
+    void loadNowPlaying();
+    const id = window.setInterval(() => void loadNowPlaying(), 4000);
+    return () => window.clearInterval(id);
+  }, [loadNowPlaying]);
 
   async function uploadFile(rawFile: File) {
     if (
@@ -336,12 +369,32 @@ export default function UploadManager() {
 
         {error && <p className="error">{error}</p>}
 
+        <div className={`now-playing-card ${tvLive ? "live" : ""}`}>
+          <p className="drop-title">TV дээр одоо</p>
+          {tvLive && nowPlaying ? (
+            <>
+              <p className="now-playing-name">{nowPlaying.name}</p>
+              <p className="drop-hint">
+                {nowPlaying.index + 1}/{nowPlaying.total || videos.length} ·
+                тоглож байна
+              </p>
+            </>
+          ) : (
+            <p className="drop-hint">
+              TV/Kiosk идэвхгүй эсвэл статус ирээгүй байна
+            </p>
+          )}
+        </div>
+
         <div className="list-head">
           <h2>Бичлэгүүд ({videos.length})</h2>
           <button
             type="button"
             className="btn ghost"
-            onClick={() => void loadVideos()}
+            onClick={() => {
+              void loadVideos();
+              void loadNowPlaying();
+            }}
           >
             Шинэчлэх
           </button>
@@ -354,12 +407,22 @@ export default function UploadManager() {
         ) : (
           <ul className="playlist">
             {videos.map((video, index) => (
-              <li key={video.id} className="playlist-row">
+              <li
+                key={video.id}
+                className={`playlist-row${
+                  tvLive && nowPlaying?.videoId === video.id ? " active" : ""
+                }`}
+              >
                 <div className="play-item static">
                   <span className="idx">{index + 1}</span>
                   <span className="meta">
                     <strong>{video.name}</strong>
-                    <small>{formatSize(video.size)}</small>
+                    <small>
+                      {formatSize(video.size)}
+                      {tvLive && nowPlaying?.videoId === video.id
+                        ? " · одоо явж байна"
+                        : ""}
+                    </small>
                   </span>
                 </div>
                 <div className="row-actions">

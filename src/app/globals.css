@@ -343,9 +343,31 @@ body {
   background: rgba(255, 255, 255, 0.02);
 }
 
-.playlist li.active {
+.playlist li.active,
+.playlist-row.active {
   border-color: rgba(93, 255, 194, 0.35);
   background: rgba(93, 255, 194, 0.08);
+}
+
+.now-playing-card {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 1.25rem;
+  padding: 1.1rem 1.25rem;
+  background: rgba(255, 255, 255, 0.03);
+  display: grid;
+  gap: 0.35rem;
+}
+
+.now-playing-card.live {
+  border-color: rgba(93, 255, 194, 0.35);
+  background: rgba(93, 255, 194, 0.08);
+}
+
+.now-playing-name {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  word-break: break-word;
 }
 
 .row-actions {
