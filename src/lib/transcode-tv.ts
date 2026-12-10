@@ -12,6 +12,8 @@ const CORE_BASE =
 const UTIL_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/+esm";
 const FFMPEG_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/+esm";
 
+const PROBE_TIMEOUT_MS = 4000;
+
 type ProgressEvent = { progress: number };
 
 type FFmpegLike = {
@@ -91,6 +93,7 @@ async function getFFmpeg(): Promise<FFmpegLike> {
 
 export async function probeVideoSize(
   file: File,
+  timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<{ width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
@@ -100,9 +103,25 @@ export async function probeVideoSize(
     video.playsInline = true;
 
     await new Promise<void>((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () =>
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(new Error("metadata timeout"));
+      }, timeoutMs);
+
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        video.onloadedmetadata = null;
+        video.onerror = null;
+      };
+
+      video.onloadedmetadata = () => {
+        cleanup();
+        resolve();
+      };
+      video.onerror = () => {
+        cleanup();
         reject(new Error("Видео metadata уншигдсангүй"));
+      };
       video.src = url;
     });
 
@@ -115,7 +134,7 @@ export async function probeVideoSize(
   }
 }
 
-/** Only when we know the file is above 1080p. Unknown size → skip (don't block upload). */
+/** Only when we know the file is above 1080p. Unknown / timeout → skip. */
 export function needsTvTranscode(width: number, height: number) {
   if (!width || !height) return false;
   return width > 1920 || height > 1080;
@@ -224,8 +243,8 @@ export async function transcodeForTv(
 }
 
 /**
- * Transcode >1080p to TV-safe 1080p. On any failure, returns the original
- * file so upload still succeeds.
+ * Transcode >1080p to TV-safe 1080p. Probe has a hard timeout so large
+ * 1080p files never block upload. On any failure, returns the original.
  */
 export async function prepareVideoForTv(
   file: File,
@@ -237,6 +256,7 @@ export async function prepareVideoForTv(
   try {
     ({ width, height } = await probeVideoSize(file));
   } catch {
+    // Timeout / unreadable metadata — upload original immediately
     onStatus?.("skip");
     return { file, transcoded: false };
   }

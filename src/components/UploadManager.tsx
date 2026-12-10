@@ -77,24 +77,39 @@ export default function UploadManager() {
 
     setUploading(true);
     setProgress(0);
-    setUploadLabel("Шалгаж байна…");
+    setUploadLabel("Бэлдэж байна…");
     setError(null);
 
     try {
-      const { prepareVideoForTv } = await import("@/lib/transcode-tv");
-      const prepared = await prepareVideoForTv(rawFile, (status, pct) => {
-        if (status === "probe") {
-          setUploadLabel("Шалгаж байна…");
-          setProgress(0);
-        } else if (status === "transcode") {
+      // 1080p and below: skip ffmpeg. Only >1080p tries browser transcode.
+      let file = rawFile;
+      let transcodeWarning: string | undefined;
+
+      const { probeVideoSize, needsTvTranscode, transcodeForTv } =
+        await import("@/lib/transcode-tv");
+
+      let width = 0;
+      let height = 0;
+      try {
+        setUploadLabel("Шалгаж байна…");
+        ({ width, height } = await probeVideoSize(rawFile, 4000));
+      } catch {
+        // Large files / moov-at-end often timeout — upload as-is
+      }
+
+      if (needsTvTranscode(width, height)) {
+        try {
           setUploadLabel("1080p болгож байна…");
-          setProgress(typeof pct === "number" ? pct : 0);
-        } else {
-          setUploadLabel("Ачаалж байна…");
+          setProgress(0);
+          file = await transcodeForTv(rawFile, (pct) => setProgress(pct));
+        } catch (err) {
+          file = rawFile;
+          transcodeWarning =
+            err instanceof Error
+              ? `1080p хөрвүүлэлт амжилтгүй (${err.message}) — эх файлыг upload хийлээ`
+              : "1080p хөрвүүлэлт амжилтгүй — эх файлыг upload хийлээ";
         }
-      });
-      const file = prepared.file;
-      const transcodeWarning = prepared.warning;
+      }
 
       setUploadLabel("Ачаалж байна…");
       setProgress(0);
