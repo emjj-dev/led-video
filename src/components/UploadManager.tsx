@@ -28,10 +28,11 @@ export default function UploadManager() {
   const [blobAccess, setBlobAccess] = useState<"public" | "private">("public");
   const [blobReady, setBlobReady] = useState(false);
   // Set after mount to avoid SSR/client text mismatch (React #418)
-  const [kioskUrl, setKioskUrl] = useState("/kiosk");
+  const [kioskUrl, setKioskUrl] = useState("/tv");
   const [mounted, setMounted] = useState(false);
 
-  const kioskPath = "/kiosk";
+  // Fully Kiosk must use /tv (vanilla HTML — no React)
+  const kioskPath = "/tv";
 
   useEffect(() => {
     setMounted(true);
