@@ -151,7 +151,7 @@ export async function buildTvHtml() {
       players[1].className = which === 1 ? 'active' : 'idle';
     }
 
-    /** Warm the standby player with the next clip so swap has no black gap. */
+    /** Prefetch next clip into standby player (load only — do not play). */
     function warmNext() {
       if (videos.length < 2) return;
       if (warmNextTimer) {
@@ -164,17 +164,21 @@ export async function buildTvHtml() {
       muteEl(el);
       if (el.getAttribute('data-url') === url && el.readyState >= 2) return;
 
+      try { el.pause(); } catch (e) {}
       el.setAttribute('data-url', url);
+      el.preload = 'auto';
       el.src = url;
       try { el.load(); } catch (e) {}
+    }
 
-      // Kick decoder/buffer without showing idle layer
-      var p = el.play();
-      if (p && p.then) {
-        p.then(function () {
-          try { el.pause(); el.currentTime = 0; } catch (e) {}
-        }).catch(function () {});
-      }
+    function retire(el) {
+      try { el.pause(); } catch (e) {}
+      // Drop src so a late 'ended' from the old clip cannot skip the new one
+      try {
+        el.removeAttribute('src');
+        el.removeAttribute('data-url');
+        el.load();
+      } catch (e) {}
     }
 
     function playAt(i, useIdleIfReady) {
@@ -201,6 +205,7 @@ export async function buildTvHtml() {
         standby.getAttribute('data-url') === url &&
         standby.readyState >= 2
       ) {
+        var prev = el;
         setActive(1 - active);
         el = cur();
         muteEl(el);
@@ -209,9 +214,9 @@ export async function buildTvHtml() {
         if (pSwap && pSwap.catch) {
           pSwap.catch(function () { tap.style.display = 'flex'; });
         }
+        retire(prev);
         armStall(token);
-        // Prepare the following clip on the new idle layer
-        warmNextTimer = setTimeout(warmNext, 400);
+        warmNextTimer = setTimeout(warmNext, 500);
         return;
       }
 
@@ -226,13 +231,13 @@ export async function buildTvHtml() {
       }
 
       armStall(token);
-      warmNextTimer = setTimeout(warmNext, 600);
+      warmNextTimer = setTimeout(warmNext, 800);
     }
 
     function next(force) {
       var now = Date.now();
       if (!force && advancing) return;
-      if (!force && now - lastAdvance < 500) return;
+      if (!force && now - lastAdvance < 800) return;
       advancing = true;
       lastAdvance = now;
       clearStall();
@@ -243,41 +248,29 @@ export async function buildTvHtml() {
           one.currentTime = 0;
           one.play().catch(function () { tap.style.display = 'flex'; });
         } catch (e) {}
-        setTimeout(function () { advancing = false; }, 500);
+        setTimeout(function () { advancing = false; }, 800);
         return;
       }
 
       playAt(index + 1, true);
-      setTimeout(function () { advancing = false; }, 500);
+      setTimeout(function () { advancing = false; }, 800);
     }
 
-    function onPlaying() {
+    function onPlaying(ev) {
+      if (ev.target !== cur()) return;
       clearStall();
       tap.style.display = 'none';
       hideMsg();
     }
 
-    function onEnded() { next(true); }
-
-    function onTimeUpdate(ev) {
-      var el = ev.target;
-      if (el !== cur()) return;
-      var d = el.duration, t = el.currentTime;
-      if (!isFinite(d) || d < 1 || t <= 1) return;
-      // Start swap ~1.2s early if next is already buffered
-      var standby = idle();
-      var nextUrl = videos.length > 1 ? videos[(index + 1) % videos.length].url : '';
-      var nextReady =
-        nextUrl &&
-        standby.getAttribute('data-url') === nextUrl &&
-        standby.readyState >= 2;
-      if (nextReady && d - t <= 1.2) next(false);
-      else if (d - t <= 0.35) next(false);
+    function onEnded(ev) {
+      // Only the visible player may advance — idle/old ended was cutting next short
+      if (ev.target !== cur()) return;
+      next(true);
     }
 
     function onError(ev) {
       if (ev.target !== cur()) {
-        // Idle warm-up failed — retry later
         warmNextTimer = setTimeout(warmNext, 1500);
         return;
       }
@@ -288,13 +281,7 @@ export async function buildTvHtml() {
     players.forEach(function (el) {
       el.addEventListener('playing', onPlaying);
       el.addEventListener('ended', onEnded);
-      el.addEventListener('timeupdate', onTimeUpdate);
       el.addEventListener('error', onError);
-      el.addEventListener('canplay', function () {
-        if (el === idle()) {
-          // keep buffered; already paused after warm play
-        }
-      });
     });
 
     tap.addEventListener('click', function () {
