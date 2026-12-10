@@ -56,6 +56,28 @@ export async function buildTvHtml() {
       background: rgba(0,0,0,.55); padding: 6px 10px;
       border-radius: 999px; font-size: 14px;
     }
+    #progress {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+      height: 3px;
+      background: rgba(255,255,255,.18);
+      pointer-events: none;
+    }
+    #progressFill {
+      height: 100%;
+      width: 0%;
+      background: #5dffc2;
+      transform-origin: left center;
+      transition: width 0.15s linear;
+    }
+    #progress.playing #progressFill {
+      box-shadow: 0 0 6px rgba(93,255,194,.55);
+    }
+    #progress.paused #progressFill,
+    #progress.stalled #progressFill {
+      background: #ffc857;
+      box-shadow: none;
+      transition: none;
+    }
     #msg, #tap {
       position: absolute; inset: 0; z-index: 3;
       display: none; align-items: center; justify-content: center;
@@ -75,6 +97,7 @@ export async function buildTvHtml() {
     <div id="badge">...</div>
     <video id="playerA" class="active" playsinline webkit-playsinline muted autoplay preload="auto"></video>
     <video id="playerB" class="idle" playsinline webkit-playsinline muted preload="auto"></video>
+    <div id="progress" aria-hidden="true"><div id="progressFill"></div></div>
     <button id="tap" type="button">Тоглуулах · Play</button>
     <div id="msg">
       <div>
@@ -97,13 +120,44 @@ export async function buildTvHtml() {
       document.getElementById('playerB')
     ];
     var badge = document.getElementById('badge');
+    var progress = document.getElementById('progress');
+    var progressFill = document.getElementById('progressFill');
     var tap = document.getElementById('tap');
     var msg = document.getElementById('msg');
     var msgText = document.getElementById('msgText');
     var warmNextTimer = null;
+    var lastProgressTs = 0;
+    var lastProgressTime = 0;
 
     function cur() { return players[active]; }
     function idle() { return players[1 - active]; }
+
+    function setProgress(pct, state) {
+      var p = Math.max(0, Math.min(100, pct || 0));
+      progressFill.style.width = p + '%';
+      progress.className = state || '';
+    }
+
+    function updateProgressBar() {
+      var el = cur();
+      var d = el.duration;
+      var t = el.currentTime;
+      if (!isFinite(d) || d <= 0) {
+        setProgress(0, el.paused ? 'paused' : 'stalled');
+        return;
+      }
+      var pct = (t / d) * 100;
+      var now = Date.now();
+      var moving = Math.abs(t - lastProgressTime) > 0.05;
+      if (moving) {
+        lastProgressTime = t;
+        lastProgressTs = now;
+      }
+      var stalled = !el.paused && now - lastProgressTs > 1800;
+      if (el.paused) setProgress(pct, 'paused');
+      else if (stalled) setProgress(pct, 'stalled');
+      else setProgress(pct, 'playing');
+    }
 
     function clearStall() {
       if (stallTimer) {
@@ -208,6 +262,9 @@ export async function buildTvHtml() {
       reportNowPlaying();
       hideMsg();
       tap.style.display = 'none';
+      setProgress(0, 'stalled');
+      lastProgressTs = Date.now();
+      lastProgressTime = 0;
 
       playToken += 1;
       var token = playToken;
@@ -279,12 +336,21 @@ export async function buildTvHtml() {
       clearStall();
       tap.style.display = 'none';
       hideMsg();
+      lastProgressTs = Date.now();
+      lastProgressTime = ev.target.currentTime || 0;
+      updateProgressBar();
     }
 
     function onEnded(ev) {
       // Only the visible player may advance — idle/old ended was cutting next short
       if (ev.target !== cur()) return;
+      setProgress(100, 'playing');
       next(true);
+    }
+
+    function onTimeUpdate(ev) {
+      if (ev.target !== cur()) return;
+      updateProgressBar();
     }
 
     function onError(ev) {
@@ -293,14 +359,29 @@ export async function buildTvHtml() {
         return;
       }
       clearStall();
+      setProgress(0, 'stalled');
       setTimeout(function () { next(true); }, 400);
     }
 
     players.forEach(function (el) {
       el.addEventListener('playing', onPlaying);
       el.addEventListener('ended', onEnded);
+      el.addEventListener('timeupdate', onTimeUpdate);
       el.addEventListener('error', onError);
+      el.addEventListener('pause', function (ev) {
+        if (ev.target === cur()) updateProgressBar();
+      });
+      el.addEventListener('waiting', function (ev) {
+        if (ev.target === cur()) setProgress(
+          (isFinite(el.duration) && el.duration > 0)
+            ? (el.currentTime / el.duration) * 100
+            : 0,
+          'stalled'
+        );
+      });
     });
+
+    setInterval(updateProgressBar, 500);
 
     tap.addEventListener('click', function () {
       tap.style.display = 'none';
