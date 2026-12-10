@@ -82,7 +82,7 @@ export default function UploadManager() {
 
     try {
       const { prepareVideoForTv } = await import("@/lib/transcode-tv");
-      const { file } = await prepareVideoForTv(rawFile, (status, pct) => {
+      const prepared = await prepareVideoForTv(rawFile, (status, pct) => {
         if (status === "probe") {
           setUploadLabel("Шалгаж байна…");
           setProgress(0);
@@ -93,6 +93,8 @@ export default function UploadManager() {
           setUploadLabel("Ачаалж байна…");
         }
       });
+      const file = prepared.file;
+      const transcodeWarning = prepared.warning;
 
       setUploadLabel("Ачаалж байна…");
       setProgress(0);
@@ -138,6 +140,7 @@ export default function UploadManager() {
 
         const data = (await res.json()) as { videos: VideoItem[] };
         setVideos(data.videos);
+        if (transcodeWarning) setError(transcodeWarning);
         return;
       }
 
@@ -174,8 +177,12 @@ export default function UploadManager() {
         body.append("video", file);
         xhr.send(body);
       });
+      if (transcodeWarning) setError(transcodeWarning);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Upload амжилтгүй";
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Upload амжилтгүй";
       if (/cors|access|private|public/i.test(message)) {
         setError(
           `${message} — Blob store Access (${blobAccess}) таарахгүй байж магадгүй. Public store + BLOB_ACCESS=public шалгана уу.`,

@@ -1,23 +1,78 @@
 "use client";
 
-import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { fetchFile, toBlobURL } from "@ffmpeg/util";
+/**
+ * ffmpeg.wasm is loaded from CDN at runtime so Turbopack never bundles
+ * its dynamic `new Worker(new URL(classWorkerURL, …))` (breaks `next build`).
+ */
 
+const FFMPEG_BASE =
+  "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm";
 const CORE_BASE =
   "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+const UTIL_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/+esm";
+const FFMPEG_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/+esm";
 
-let ffmpegSingleton: FFmpeg | null = null;
-let loadPromise: Promise<FFmpeg> | null = null;
+type ProgressEvent = { progress: number };
 
-async function getFFmpeg(): Promise<FFmpeg> {
+type FFmpegLike = {
+  loaded: boolean;
+  load: (config: Record<string, string>) => Promise<boolean>;
+  on: (event: "progress", cb: (e: ProgressEvent) => void) => void;
+  off: (event: "progress", cb: (e: ProgressEvent) => void) => void;
+  writeFile: (name: string, data: Uint8Array) => Promise<void>;
+  readFile: (name: string) => Promise<Uint8Array | string>;
+  deleteFile: (name: string) => Promise<void>;
+  exec: (args: string[]) => Promise<number>;
+};
+
+type FFmpegCtor = new () => FFmpegLike;
+type UtilMod = {
+  fetchFile: (file: File | string) => Promise<Uint8Array>;
+  toBlobURL: (url: string, type: string) => Promise<string>;
+};
+
+let ffmpegSingleton: FFmpegLike | null = null;
+let loadPromise: Promise<FFmpegLike> | null = null;
+let utilMod: UtilMod | null = null;
+let FFmpegCtor: FFmpegCtor | null = null;
+
+async function loadCdnModule<T>(url: string): Promise<T> {
+  const dynamicImport = new Function(
+    "u",
+    "return import(/* webpackIgnore: true */ u)",
+  ) as (u: string) => Promise<T>;
+  return dynamicImport(url);
+}
+
+async function getLibs() {
+  if (!FFmpegCtor || !utilMod) {
+    const [ffmpegPkg, utilPkg] = await Promise.all([
+      loadCdnModule<{ FFmpeg: FFmpegCtor }>(FFMPEG_URL),
+      loadCdnModule<UtilMod>(UTIL_URL),
+    ]);
+    FFmpegCtor = ffmpegPkg.FFmpeg;
+    utilMod = utilPkg;
+  }
+  return { FFmpeg: FFmpegCtor, util: utilMod };
+}
+
+async function getFFmpeg(): Promise<FFmpegLike> {
   if (ffmpegSingleton?.loaded) return ffmpegSingleton;
   if (loadPromise) return loadPromise;
 
   loadPromise = (async () => {
+    const { FFmpeg, util } = await getLibs();
     const ffmpeg = new FFmpeg();
     await ffmpeg.load({
-      coreURL: await toBlobURL(`${CORE_BASE}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(
+      classWorkerURL: await util.toBlobURL(
+        `${FFMPEG_BASE}/worker.js`,
+        "text/javascript",
+      ),
+      coreURL: await util.toBlobURL(
+        `${CORE_BASE}/ffmpeg-core.js`,
+        "text/javascript",
+      ),
+      wasmURL: await util.toBlobURL(
         `${CORE_BASE}/ffmpeg-core.wasm`,
         "application/wasm",
       ),
@@ -60,9 +115,9 @@ export async function probeVideoSize(
   }
 }
 
-/** TV/Fully Kiosk: anything above 1080p (or unknown size) needs re-encode. */
+/** Only when we know the file is above 1080p. Unknown size → skip (don't block upload). */
 export function needsTvTranscode(width: number, height: number) {
-  if (!width || !height) return true;
+  if (!width || !height) return false;
   return width > 1920 || height > 1080;
 }
 
@@ -73,7 +128,7 @@ function tvOutputName(originalName: string) {
 }
 
 async function runTranscode(
-  ffmpeg: FFmpeg,
+  ffmpeg: FFmpegLike,
   inputName: string,
   outputName: string,
   withAudio: boolean,
@@ -109,32 +164,37 @@ async function runTranscode(
   await ffmpeg.exec(args);
 }
 
-/**
- * Re-encode to 1080p H.264 Main @ L4.0 for Fully Kiosk / Android TV WebView.
- */
 export async function transcodeForTv(
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<File> {
+  const { util } = await getLibs();
   const ffmpeg = await getFFmpeg();
 
-  const progressHandler = ({ progress }: { progress: number }) => {
+  const progressHandler = ({ progress }: ProgressEvent) => {
     if (!Number.isFinite(progress)) return;
     onProgress?.(Math.round(Math.min(1, Math.max(0, progress)) * 100));
   };
   ffmpeg.on("progress", progressHandler);
 
   const ext = (file.name.match(/\.[^.]+$/)?.[0] || ".mp4").toLowerCase();
-  const inputName = `input${ext === ".mp4" || ext === ".mov" || ext === ".webm" || ext === ".avi" || ext === ".ogg" ? ext : ".mp4"}`;
+  const inputName = `input${
+    ext === ".mp4" ||
+    ext === ".mov" ||
+    ext === ".webm" ||
+    ext === ".avi" ||
+    ext === ".ogg"
+      ? ext
+      : ".mp4"
+  }`;
   const outputName = "output.mp4";
 
   try {
-    await ffmpeg.writeFile(inputName, await fetchFile(file));
+    await ffmpeg.writeFile(inputName, await util.fetchFile(file));
 
     try {
       await runTranscode(ffmpeg, inputName, outputName, true);
     } catch {
-      // Silent / no-audio sources fail with AAC — retry video-only
       await runTranscode(ffmpeg, inputName, outputName, false);
     }
 
@@ -164,19 +224,21 @@ export async function transcodeForTv(
 }
 
 /**
- * If the file is too large for TV, transcode to 1080p; otherwise return as-is.
+ * Transcode >1080p to TV-safe 1080p. On any failure, returns the original
+ * file so upload still succeeds.
  */
 export async function prepareVideoForTv(
   file: File,
   onStatus?: (status: "probe" | "transcode" | "skip", pct?: number) => void,
-): Promise<{ file: File; transcoded: boolean }> {
+): Promise<{ file: File; transcoded: boolean; warning?: string }> {
   onStatus?.("probe");
   let width = 0;
   let height = 0;
   try {
     ({ width, height } = await probeVideoSize(file));
   } catch {
-    // Unknown — still try to transcode for safety on TV uploads
+    onStatus?.("skip");
+    return { file, transcoded: false };
   }
 
   if (!needsTvTranscode(width, height)) {
@@ -185,6 +247,17 @@ export async function prepareVideoForTv(
   }
 
   onStatus?.("transcode", 0);
-  const out = await transcodeForTv(file, (pct) => onStatus?.("transcode", pct));
-  return { file: out, transcoded: true };
+  try {
+    const out = await transcodeForTv(file, (pct) =>
+      onStatus?.("transcode", pct),
+    );
+    return { file: out, transcoded: true };
+  } catch (err) {
+    const warning =
+      err instanceof Error
+        ? `1080p хөрвүүлэлт амжилтгүй (${err.message}) — эх файлыг upload хийлээ`
+        : "1080p хөрвүүлэлт амжилтгүй — эх файлыг upload хийлээ";
+    onStatus?.("skip");
+    return { file, transcoded: false, warning };
+  }
 }
