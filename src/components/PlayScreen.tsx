@@ -274,7 +274,7 @@ export default function PlayScreen({
         <div className="player-frame">
           {kiosk && (
             <div className="kiosk-badge" aria-hidden>
-              {index + 1}/{videos.length}
+              {index + 1}/{videos.length} · {current.name}
             </div>
           )}
 
