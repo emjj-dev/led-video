@@ -79,11 +79,29 @@ export async function buildTvHtml() {
     var index = 0;
     var advancing = false;
     var lastAdvance = 0;
+    var stallTimer = null;
+    var playToken = 0;
     var player = document.getElementById('player');
     var badge = document.getElementById('badge');
     var tap = document.getElementById('tap');
     var msg = document.getElementById('msg');
     var msgText = document.getElementById('msgText');
+
+    function clearStall() {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    }
+
+    function armStall(token) {
+      clearStall();
+      stallTimer = setTimeout(function () {
+        if (token !== playToken) return;
+        // TV WebView often fails silently on 4K/High profile — skip ahead
+        next(true);
+      }, 10000);
+    }
 
     function showMsg(text) {
       msgText.textContent = text || '';
@@ -118,6 +136,10 @@ export async function buildTvHtml() {
       player.setAttribute('playsinline', 'true');
       player.setAttribute('webkit-playsinline', 'true');
 
+      playToken += 1;
+      var token = playToken;
+      clearStall();
+
       // Absolute blob URL — no query params (breaks some TVs)
       player.src = videos[index].url;
       try { player.load(); } catch (e) {}
@@ -126,6 +148,8 @@ export async function buildTvHtml() {
       if (p && p.catch) {
         p.catch(function () { tap.style.display = 'flex'; });
       }
+
+      armStall(token);
 
       // Prefetch next into browser cache
       var nextIdx = (index + 1) % videos.length;
@@ -146,6 +170,7 @@ export async function buildTvHtml() {
       if (!force && now - lastAdvance < 900) return;
       advancing = true;
       lastAdvance = now;
+      clearStall();
 
       if (videos.length <= 1) {
         try {
@@ -167,10 +192,12 @@ export async function buildTvHtml() {
       if (d - t <= 0.45) next(false);
     });
     player.addEventListener('playing', function () {
+      clearStall();
       tap.style.display = 'none';
       hideMsg();
     });
     player.addEventListener('error', function () {
+      clearStall();
       // Skip unplayable file (codec) and continue playlist
       setTimeout(function () { next(true); }, 800);
     });

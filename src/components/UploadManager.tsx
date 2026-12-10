@@ -21,6 +21,7 @@ export default function UploadManager() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [uploadLabel, setUploadLabel] = useState("Ачаалж байна…");
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -65,10 +66,10 @@ export default function UploadManager() {
     void loadVideos();
   }, [loadVideos]);
 
-  async function uploadFile(file: File) {
+  async function uploadFile(rawFile: File) {
     if (
-      !file.type.startsWith("video/") &&
-      !/\.(mp4|webm|mov|avi|ogg)$/i.test(file.name)
+      !rawFile.type.startsWith("video/") &&
+      !/\.(mp4|webm|mov|avi|ogg)$/i.test(rawFile.name)
     ) {
       setError("Зөвхөн видео файл оруулна уу");
       return;
@@ -76,9 +77,26 @@ export default function UploadManager() {
 
     setUploading(true);
     setProgress(0);
+    setUploadLabel("Шалгаж байна…");
     setError(null);
 
     try {
+      const { prepareVideoForTv } = await import("@/lib/transcode-tv");
+      const { file } = await prepareVideoForTv(rawFile, (status, pct) => {
+        if (status === "probe") {
+          setUploadLabel("Шалгаж байна…");
+          setProgress(0);
+        } else if (status === "transcode") {
+          setUploadLabel("1080p болгож байна…");
+          setProgress(typeof pct === "number" ? pct : 0);
+        } else {
+          setUploadLabel("Ачаалж байна…");
+        }
+      });
+
+      setUploadLabel("Ачаалж байна…");
+      setProgress(0);
+
       if (storage === "mongodb+blob") {
         if (!blobReady) {
           throw new Error(
@@ -168,6 +186,7 @@ export default function UploadManager() {
     } finally {
       setUploading(false);
       setProgress(0);
+      setUploadLabel("Ачаалж байна…");
     }
   }
 
@@ -269,8 +288,11 @@ export default function UploadManager() {
                 }`
               : ""}
           </p>
+          <p className="drop-hint">
+            4K/том файл upload хийхэд автоматаар 1080p H.264 Main болгоно
+          </p>
           <label className="btn primary file-btn">
-            {uploading ? `Ачаалж байна… ${progress}%` : "Файл сонгох"}
+            {uploading ? `${uploadLabel} ${progress}%` : "Файл сонгох"}
             <input
               type="file"
               accept="video/*,.mp4,.webm,.mov,.avi,.ogg"
