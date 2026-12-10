@@ -34,13 +34,22 @@ export async function buildTvHtml() {
       width: 100vw; height: 100vh;
       background: #000;
     }
-    #player {
+    #wrap video {
       position: absolute; top: 0; left: 0;
       width: 100vw; height: 100vh;
-      object-fit: cover;           /* fill whole TV — no side bars */
+      object-fit: cover;
       object-position: center;
       background: #000;
       display: block;
+    }
+    #wrap video.idle {
+      opacity: 0;
+      pointer-events: none;
+      z-index: 0;
+    }
+    #wrap video.active {
+      opacity: 1;
+      z-index: 1;
     }
     #badge {
       position: absolute; top: 12px; right: 12px; z-index: 2;
@@ -64,7 +73,8 @@ export async function buildTvHtml() {
 <body>
   <div id="wrap">
     <div id="badge">...</div>
-    <video id="player" playsinline webkit-playsinline muted autoplay preload="auto"></video>
+    <video id="playerA" class="active" playsinline webkit-playsinline muted autoplay preload="auto"></video>
+    <video id="playerB" class="idle" playsinline webkit-playsinline muted preload="auto"></video>
     <button id="tap" type="button">Тоглуулах · Play</button>
     <div id="msg">
       <div>
@@ -81,11 +91,19 @@ export async function buildTvHtml() {
     var lastAdvance = 0;
     var stallTimer = null;
     var playToken = 0;
-    var player = document.getElementById('player');
+    var active = 0; // 0 = A, 1 = B
+    var players = [
+      document.getElementById('playerA'),
+      document.getElementById('playerB')
+    ];
     var badge = document.getElementById('badge');
     var tap = document.getElementById('tap');
     var msg = document.getElementById('msg');
     var msgText = document.getElementById('msgText');
+    var warmNextTimer = null;
+
+    function cur() { return players[active]; }
+    function idle() { return players[1 - active]; }
 
     function clearStall() {
       if (stallTimer) {
@@ -98,7 +116,6 @@ export async function buildTvHtml() {
       clearStall();
       stallTimer = setTimeout(function () {
         if (token !== playToken) return;
-        // TV WebView often fails silently on 4K/High profile — skip ahead
         next(true);
       }, 10000);
     }
@@ -120,7 +137,47 @@ export async function buildTvHtml() {
       }).filter(function (v) { return !!v.url; });
     }
 
-    function playAt(i) {
+    function muteEl(el) {
+      el.muted = true;
+      el.defaultMuted = true;
+      el.setAttribute('muted', 'muted');
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
+    }
+
+    function setActive(which) {
+      active = which;
+      players[0].className = which === 0 ? 'active' : 'idle';
+      players[1].className = which === 1 ? 'active' : 'idle';
+    }
+
+    /** Warm the standby player with the next clip so swap has no black gap. */
+    function warmNext() {
+      if (videos.length < 2) return;
+      if (warmNextTimer) {
+        clearTimeout(warmNextTimer);
+        warmNextTimer = null;
+      }
+      var nextIdx = (index + 1) % videos.length;
+      var url = videos[nextIdx].url;
+      var el = idle();
+      muteEl(el);
+      if (el.getAttribute('data-url') === url && el.readyState >= 2) return;
+
+      el.setAttribute('data-url', url);
+      el.src = url;
+      try { el.load(); } catch (e) {}
+
+      // Kick decoder/buffer without showing idle layer
+      var p = el.play();
+      if (p && p.then) {
+        p.then(function () {
+          try { el.pause(); el.currentTime = 0; } catch (e) {}
+        }).catch(function () {});
+      }
+    }
+
+    function playAt(i, useIdleIfReady) {
       if (!videos.length) {
         showMsg('Бичлэг байхгүй');
         return;
@@ -130,82 +187,120 @@ export async function buildTvHtml() {
       hideMsg();
       tap.style.display = 'none';
 
-      player.muted = true;
-      player.defaultMuted = true;
-      player.setAttribute('muted', 'muted');
-      player.setAttribute('playsinline', 'true');
-      player.setAttribute('webkit-playsinline', 'true');
-
       playToken += 1;
       var token = playToken;
       clearStall();
 
-      // Absolute blob URL — no query params (breaks some TVs)
-      player.src = videos[index].url;
-      try { player.load(); } catch (e) {}
+      var url = videos[index].url;
+      var el = cur();
+      var standby = idle();
 
-      var p = player.play();
+      // Seamless path: standby already buffered the next clip
+      if (
+        useIdleIfReady &&
+        standby.getAttribute('data-url') === url &&
+        standby.readyState >= 2
+      ) {
+        setActive(1 - active);
+        el = cur();
+        muteEl(el);
+        try { el.currentTime = 0; } catch (e) {}
+        var pSwap = el.play();
+        if (pSwap && pSwap.catch) {
+          pSwap.catch(function () { tap.style.display = 'flex'; });
+        }
+        armStall(token);
+        // Prepare the following clip on the new idle layer
+        warmNextTimer = setTimeout(warmNext, 400);
+        return;
+      }
+
+      muteEl(el);
+      el.setAttribute('data-url', url);
+      el.src = url;
+      try { el.load(); } catch (e) {}
+
+      var p = el.play();
       if (p && p.catch) {
         p.catch(function () { tap.style.display = 'flex'; });
       }
 
       armStall(token);
-
-      // Prefetch next into browser cache
-      var nextIdx = (index + 1) % videos.length;
-      if (videos.length > 1 && videos[nextIdx]) {
-        try {
-          var link = document.createElement('link');
-          link.rel = 'prefetch';
-          link.href = videos[nextIdx].url;
-          link.as = 'video';
-          document.head.appendChild(link);
-        } catch (e) {}
-      }
+      warmNextTimer = setTimeout(warmNext, 600);
     }
 
     function next(force) {
       var now = Date.now();
       if (!force && advancing) return;
-      if (!force && now - lastAdvance < 900) return;
+      if (!force && now - lastAdvance < 500) return;
       advancing = true;
       lastAdvance = now;
       clearStall();
 
       if (videos.length <= 1) {
         try {
-          player.currentTime = 0;
-          player.play().catch(function () { tap.style.display = 'flex'; });
+          var one = cur();
+          one.currentTime = 0;
+          one.play().catch(function () { tap.style.display = 'flex'; });
         } catch (e) {}
-        setTimeout(function () { advancing = false; }, 900);
+        setTimeout(function () { advancing = false; }, 500);
         return;
       }
 
-      playAt(index + 1);
-      setTimeout(function () { advancing = false; }, 900);
+      playAt(index + 1, true);
+      setTimeout(function () { advancing = false; }, 500);
     }
 
-    player.addEventListener('ended', function () { next(true); });
-    player.addEventListener('timeupdate', function () {
-      var d = player.duration, t = player.currentTime;
-      if (!isFinite(d) || d < 1 || t <= 1) return;
-      if (d - t <= 0.45) next(false);
-    });
-    player.addEventListener('playing', function () {
+    function onPlaying() {
       clearStall();
       tap.style.display = 'none';
       hideMsg();
-    });
-    player.addEventListener('error', function () {
+    }
+
+    function onEnded() { next(true); }
+
+    function onTimeUpdate(ev) {
+      var el = ev.target;
+      if (el !== cur()) return;
+      var d = el.duration, t = el.currentTime;
+      if (!isFinite(d) || d < 1 || t <= 1) return;
+      // Start swap ~1.2s early if next is already buffered
+      var standby = idle();
+      var nextUrl = videos.length > 1 ? videos[(index + 1) % videos.length].url : '';
+      var nextReady =
+        nextUrl &&
+        standby.getAttribute('data-url') === nextUrl &&
+        standby.readyState >= 2;
+      if (nextReady && d - t <= 1.2) next(false);
+      else if (d - t <= 0.35) next(false);
+    }
+
+    function onError(ev) {
+      if (ev.target !== cur()) {
+        // Idle warm-up failed — retry later
+        warmNextTimer = setTimeout(warmNext, 1500);
+        return;
+      }
       clearStall();
-      // Skip unplayable file (codec) and continue playlist
-      setTimeout(function () { next(true); }, 800);
+      setTimeout(function () { next(true); }, 400);
+    }
+
+    players.forEach(function (el) {
+      el.addEventListener('playing', onPlaying);
+      el.addEventListener('ended', onEnded);
+      el.addEventListener('timeupdate', onTimeUpdate);
+      el.addEventListener('error', onError);
+      el.addEventListener('canplay', function () {
+        if (el === idle()) {
+          // keep buffered; already paused after warm play
+        }
+      });
     });
 
     tap.addEventListener('click', function () {
       tap.style.display = 'none';
-      player.muted = true;
-      player.play().catch(function () { tap.style.display = 'flex'; });
+      muteEl(cur());
+      cur().play().catch(function () { tap.style.display = 'flex'; });
     });
     document.getElementById('reload').addEventListener('click', function () {
       location.reload();
@@ -228,7 +323,6 @@ export async function buildTvHtml() {
         });
     }
 
-    // Always refresh from API first so TV gets all 3 videos (not stale 1/1)
     videos = normalize(BOOT.videos);
     updateBadge();
     showMsg('Жагсаалт ачаалж байна…');
@@ -239,17 +333,20 @@ export async function buildTvHtml() {
         return;
       }
       hideMsg();
-      playAt(0);
+      setActive(0);
+      playAt(0, false);
       setTimeout(function () {
-        if (player.paused) tap.style.display = 'flex';
+        if (cur().paused) tap.style.display = 'flex';
       }, 1600);
     });
 
     setInterval(function () {
       loadPlaylist(function () {
-        // if current index out of range after refresh
-        if (index >= videos.length) playAt(0);
-        else updateBadge();
+        if (index >= videos.length) playAt(0, false);
+        else {
+          updateBadge();
+          warmNext();
+        }
       });
     }, 15000);
   </script>
