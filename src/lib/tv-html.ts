@@ -114,7 +114,8 @@ export async function buildTvHtml() {
     var lastAdvance = 0;
     var stallTimer = null;
     var playToken = 0;
-    var active = 0; // 0 = A, 1 = B
+    var bootDone = false;
+    var active = 0;
     var players = [
       document.getElementById('playerA'),
       document.getElementById('playerB')
@@ -128,6 +129,7 @@ export async function buildTvHtml() {
     var warmNextTimer = null;
     var lastProgressTs = 0;
     var lastProgressTime = 0;
+    var pendingRetire = null;
 
     function cur() { return players[active]; }
     function idle() { return players[1 - active]; }
@@ -171,7 +173,7 @@ export async function buildTvHtml() {
       stallTimer = setTimeout(function () {
         if (token !== playToken) return;
         next(true);
-      }, 10000);
+      }, 12000);
     }
 
     function showMsg(text) {
@@ -180,6 +182,7 @@ export async function buildTvHtml() {
       tap.style.display = 'none';
     }
     function hideMsg() { msg.style.display = 'none'; }
+    function hideTap() { tap.style.display = 'none'; }
 
     function updateBadge() {
       badge.textContent = videos.length ? ((index + 1) + '/' + videos.length) : '0/0';
@@ -222,7 +225,57 @@ export async function buildTvHtml() {
       players[1].className = which === 1 ? 'active' : 'idle';
     }
 
-    /** Prefetch next clip into standby player (load only — do not play). */
+    /** Retry muted play — never flash the Play button during playlist swaps. */
+    function ensurePlay(el, token, allowTap) {
+      muteEl(el);
+      hideTap();
+      var tries = 0;
+      function attempt() {
+        if (token !== playToken) return;
+        if (!el.paused && !el.ended) return;
+        var p = el.play();
+        if (p && p.then) {
+          p.then(function () {
+            hideTap();
+          }).catch(function () {
+            tries += 1;
+            if (tries < 8) {
+              setTimeout(attempt, 250 * tries);
+            } else if (allowTap) {
+              tap.style.display = 'flex';
+            } else {
+              // Keep retrying quietly during transitions
+              setTimeout(attempt, 1000);
+            }
+          });
+        }
+      }
+      attempt();
+    }
+
+    function retire(el) {
+      try { el.pause(); } catch (e) {}
+      try {
+        el.removeAttribute('src');
+        el.removeAttribute('data-url');
+        el.load();
+      } catch (e) {}
+    }
+
+    function scheduleRetire(el) {
+      if (pendingRetire) {
+        try { clearTimeout(pendingRetire.timer); } catch (e) {}
+        if (pendingRetire.el && pendingRetire.el !== el) retire(pendingRetire.el);
+      }
+      pendingRetire = {
+        el: el,
+        timer: setTimeout(function () {
+          retire(el);
+          pendingRetire = null;
+        }, 800)
+      };
+    }
+
     function warmNext() {
       if (videos.length < 2) return;
       if (warmNextTimer) {
@@ -242,69 +295,135 @@ export async function buildTvHtml() {
       try { el.load(); } catch (e) {}
     }
 
-    function retire(el) {
-      try { el.pause(); } catch (e) {}
-      // Drop src so a late 'ended' from the old clip cannot skip the new one
-      try {
-        el.removeAttribute('src');
-        el.removeAttribute('data-url');
-        el.load();
-      } catch (e) {}
+    /**
+     * Start clip on standby (hidden), wait until it actually plays,
+     * then reveal it. Previous frame stays visible → no black / Play flash.
+     */
+    function swapToIndex(i, token) {
+      var url = videos[i].url;
+      var prev = cur();
+      var nextEl = idle();
+      var nextWhich = 1 - active;
+
+      muteEl(nextEl);
+
+      function reveal() {
+        if (token !== playToken) return;
+        try { nextEl.currentTime = 0; } catch (e) {}
+        setActive(nextWhich);
+        index = i;
+        updateBadge();
+        reportNowPlaying();
+        hideTap();
+        hideMsg();
+        lastProgressTs = Date.now();
+        lastProgressTime = 0;
+        setProgress(0, 'playing');
+        ensurePlay(nextEl, token, false);
+        scheduleRetire(prev);
+        armStall(token);
+        warmNextTimer = setTimeout(warmNext, 600);
+      }
+
+      function startHidden() {
+        if (token !== playToken) return;
+        var readyEnough = nextEl.getAttribute('data-url') === url && nextEl.readyState >= 2;
+        if (!readyEnough) {
+          nextEl.setAttribute('data-url', url);
+          nextEl.preload = 'auto';
+          nextEl.src = url;
+          try { nextEl.load(); } catch (e) {}
+        }
+
+        var revealed = false;
+        function onCanPlay() {
+          if (revealed || token !== playToken) return;
+          // Begin decode while still hidden
+          muteEl(nextEl);
+          var p = nextEl.play();
+          if (p && p.then) {
+            p.then(function () {
+              if (revealed || token !== playToken) return;
+              revealed = true;
+              cleanup();
+              reveal();
+            }).catch(function () {
+              // keep waiting for canplay / retry
+              setTimeout(function () {
+                if (!revealed && token === playToken) ensurePlay(nextEl, token, false);
+              }, 300);
+            });
+          } else {
+            revealed = true;
+            cleanup();
+            reveal();
+          }
+        }
+
+        function onPlaying() {
+          if (revealed || token !== playToken) return;
+          if (nextEl !== idle() && nextEl !== cur()) return;
+          // If already revealed via canplay path, ignore
+        }
+
+        function cleanup() {
+          nextEl.removeEventListener('canplay', onCanPlay);
+          nextEl.removeEventListener('loadeddata', onCanPlay);
+          nextEl.removeEventListener('playing', onPlaying);
+        }
+
+        nextEl.addEventListener('canplay', onCanPlay);
+        nextEl.addEventListener('loadeddata', onCanPlay);
+        nextEl.addEventListener('playing', onPlaying);
+
+        if (nextEl.readyState >= 2) onCanPlay();
+
+        // Safety: if buffering takes too long, still reveal and keep retrying play
+        setTimeout(function () {
+          if (revealed || token !== playToken) return;
+          revealed = true;
+          cleanup();
+          reveal();
+        }, 6000);
+      }
+
+      startHidden();
     }
 
-    function playAt(i, useIdleIfReady) {
+    function playAt(i, fromTransition) {
       if (!videos.length) {
         showMsg('Бичлэг байхгүй');
         return;
       }
-      index = ((i % videos.length) + videos.length) % videos.length;
-      updateBadge();
-      reportNowPlaying();
+      i = ((i % videos.length) + videos.length) % videos.length;
       hideMsg();
-      tap.style.display = 'none';
-      setProgress(0, 'stalled');
-      lastProgressTs = Date.now();
-      lastProgressTime = 0;
+      hideTap();
 
       playToken += 1;
       var token = playToken;
       clearStall();
 
-      var url = videos[index].url;
-      var el = cur();
-      var standby = idle();
-
-      // Seamless path: standby already buffered the next clip
-      if (
-        useIdleIfReady &&
-        standby.getAttribute('data-url') === url &&
-        standby.readyState >= 2
-      ) {
-        var prev = el;
-        setActive(1 - active);
-        el = cur();
-        muteEl(el);
-        try { el.currentTime = 0; } catch (e) {}
-        var pSwap = el.play();
-        if (pSwap && pSwap.catch) {
-          pSwap.catch(function () { tap.style.display = 'flex'; });
-        }
-        retire(prev);
-        armStall(token);
-        warmNextTimer = setTimeout(warmNext, 500);
+      if (fromTransition && videos.length > 1) {
+        // Keep current frame on screen until next is playing
+        swapToIndex(i, token);
         return;
       }
 
+      // First boot / hard start on active layer
+      index = i;
+      updateBadge();
+      reportNowPlaying();
+      setProgress(0, 'stalled');
+      lastProgressTs = Date.now();
+      lastProgressTime = 0;
+
+      var el = cur();
+      var url = videos[index].url;
       muteEl(el);
       el.setAttribute('data-url', url);
       el.src = url;
       try { el.load(); } catch (e) {}
-
-      var p = el.play();
-      if (p && p.catch) {
-        p.catch(function () { tap.style.display = 'flex'; });
-      }
-
+      ensurePlay(el, token, !bootDone);
       armStall(token);
       warmNextTimer = setTimeout(warmNext, 800);
     }
@@ -321,7 +440,7 @@ export async function buildTvHtml() {
         try {
           var one = cur();
           one.currentTime = 0;
-          one.play().catch(function () { tap.style.display = 'flex'; });
+          ensurePlay(one, playToken, false);
         } catch (e) {}
         setTimeout(function () { advancing = false; }, 800);
         return;
@@ -334,15 +453,15 @@ export async function buildTvHtml() {
     function onPlaying(ev) {
       if (ev.target !== cur()) return;
       clearStall();
-      tap.style.display = 'none';
+      hideTap();
       hideMsg();
+      bootDone = true;
       lastProgressTs = Date.now();
       lastProgressTime = ev.target.currentTime || 0;
       updateProgressBar();
     }
 
     function onEnded(ev) {
-      // Only the visible player may advance — idle/old ended was cutting next short
       if (ev.target !== cur()) return;
       setProgress(100, 'playing');
       next(true);
@@ -372,9 +491,11 @@ export async function buildTvHtml() {
         if (ev.target === cur()) updateProgressBar();
       });
       el.addEventListener('waiting', function (ev) {
-        if (ev.target === cur()) setProgress(
-          (isFinite(el.duration) && el.duration > 0)
-            ? (el.currentTime / el.duration) * 100
+        if (ev.target !== cur()) return;
+        var el2 = ev.target;
+        setProgress(
+          (isFinite(el2.duration) && el2.duration > 0)
+            ? (el2.currentTime / el2.duration) * 100
             : 0,
           'stalled'
         );
@@ -383,10 +504,20 @@ export async function buildTvHtml() {
 
     setInterval(updateProgressBar, 500);
 
+    // Quiet auto-resume if WebView pauses mid-playlist
+    setInterval(function () {
+      var el = cur();
+      if (!videos.length || !bootDone) return;
+      if (el.paused && !el.ended && tap.style.display !== 'flex') {
+        ensurePlay(el, playToken, false);
+      }
+    }, 2000);
+
     tap.addEventListener('click', function () {
-      tap.style.display = 'none';
+      hideTap();
+      bootDone = true;
       muteEl(cur());
-      cur().play().catch(function () { tap.style.display = 'flex'; });
+      ensurePlay(cur(), playToken, true);
     });
     document.getElementById('reload').addEventListener('click', function () {
       location.reload();
@@ -422,8 +553,8 @@ export async function buildTvHtml() {
       setActive(0);
       playAt(0, false);
       setTimeout(function () {
-        if (cur().paused) tap.style.display = 'flex';
-      }, 1600);
+        if (!bootDone && cur().paused) tap.style.display = 'flex';
+      }, 2500);
     });
 
     setInterval(function () {
@@ -437,7 +568,6 @@ export async function buildTvHtml() {
       });
     }, 15000);
 
-    // Keep main page "now playing" fresh while the same clip runs
     setInterval(function () {
       if (videos.length) reportNowPlaying();
     }, 10000);
