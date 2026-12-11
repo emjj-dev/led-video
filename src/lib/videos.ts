@@ -27,9 +27,14 @@ export const ALLOWED_EXTENSIONS = new Set([
   ".avi",
 ]);
 
-/** VIDEO_STORAGE=local → serve mp4 from /public/videos (no Blob). */
+/**
+ * VIDEO_STORAGE=local → serve mp4 from /public/videos (no Blob).
+ * Default is local while Vercel Blob Hobby store is blocked.
+ * Set VIDEO_STORAGE=cloud to use Mongo + Blob again.
+ */
 export function useLocalVideos() {
-  return process.env.VIDEO_STORAGE === "local";
+  const mode = (process.env.VIDEO_STORAGE || "local").toLowerCase();
+  return mode !== "cloud" && mode !== "mongodb+blob";
 }
 
 export type VideoItem = {
@@ -105,9 +110,31 @@ export async function getVideoById(id: string): Promise<(VideoItem & { blobUrl: 
 }
 
 async function listLocalVideos(): Promise<VideoItem[]> {
+  // Build-time manifest — required on Vercel (serverless has no public/ fs)
+  try {
+    const mod = await import("@/generated/local-videos.json");
+    const manifest = (mod.default ?? mod) as VideoItem[];
+    if (Array.isArray(manifest) && manifest.length > 0) {
+      return manifest.map((v) => ({
+        id: v.id,
+        name: v.name,
+        url: v.url.startsWith("/") ? v.url : localUrl(v.name),
+        size: v.size || 0,
+        createdAt: v.createdAt || new Date(0).toISOString(),
+      }));
+    }
+  } catch {
+    // manifest missing in fresh clone — fall through to fs
+  }
+
   await ensureUploadDir();
   const dir = localDir();
-  const files = await fs.readdir(dir);
+  let files: string[] = [];
+  try {
+    files = await fs.readdir(dir);
+  } catch {
+    return [];
+  }
 
   const items = await Promise.all(
     files

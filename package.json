@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/generate-local-videos.mjs && next dev",
+    "prebuild": "node scripts/generate-local-videos.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "postinstall": "node scripts/patch-ffmpeg.mjs"
+    "postinstall": "node scripts/patch-ffmpeg.mjs && node scripts/generate-local-videos.mjs"
   },
   "dependencies": {
     "@ffmpeg/ffmpeg": "^0.12.15",
