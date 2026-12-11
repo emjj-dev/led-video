@@ -4,12 +4,12 @@ import { getBlobAccess, hasBlobToken } from "@/lib/blob-config";
 import {
   ALLOWED_EXTENSIONS,
   ALLOWED_TYPES,
-  UPLOAD_DIR,
   createVideo,
   deleteVideo,
   ensureUploadDir,
   extensionOf,
   listVideos,
+  localDir,
   sanitizeFilename,
   usesCloudStorage,
 } from "@/lib/videos";
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
   const stamp = Date.now();
   const safeBase = path.basename(originalName, ext) || "video";
   const filename = `${stamp}-${safeBase}${ext || ".mp4"}`;
-  const target = path.join(UPLOAD_DIR, filename);
+  const target = path.join(localDir(), filename);
 
   const buffer = Buffer.from(await file.arrayBuffer());
   await fs.writeFile(target, buffer);

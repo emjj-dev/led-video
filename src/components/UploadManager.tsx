@@ -346,6 +346,12 @@ export default function UploadManager() {
           <p className="drop-hint">
             4K/том файл upload хийхэд автоматаар 1080p H.264 Main болгоно
           </p>
+          {storage === "local" && (
+            <p className="drop-hint">
+              Local горим: бичлэгээ <code>public/videos</code> хавтсанд хийгээд
+              deploy хийнэ (Blob limit тойрох түр шийдэл)
+            </p>
+          )}
           <label className="btn primary file-btn">
             {uploading ? `${uploadLabel} ${progress}%` : "Файл сонгох"}
             <input

@@ -5,7 +5,11 @@ import { del } from "@vercel/blob";
 import { getBlobAccess } from "@/lib/blob-config";
 import { getDb, hasMongo } from "@/lib/mongodb";
 
+/** Runtime uploads (dev). Prefer VIDEO_STORAGE=local → public/videos for deploy. */
 export const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads");
+
+/** Bundled/static clips shipped with the app (Blob blocked → temporary). */
+export const LOCAL_VIDEOS_DIR = path.join(process.cwd(), "public", "videos");
 
 export const ALLOWED_TYPES = new Set([
   "video/mp4",
@@ -22,6 +26,11 @@ export const ALLOWED_EXTENSIONS = new Set([
   ".mov",
   ".avi",
 ]);
+
+/** VIDEO_STORAGE=local → serve mp4 from /public/videos (no Blob). */
+export function useLocalVideos() {
+  return process.env.VIDEO_STORAGE === "local";
+}
 
 export type VideoItem = {
   id: string;
@@ -41,7 +50,17 @@ type VideoDoc = {
 };
 
 export async function ensureUploadDir() {
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+  const dir = useLocalVideos() ? LOCAL_VIDEOS_DIR : UPLOAD_DIR;
+  await fs.mkdir(dir, { recursive: true });
+}
+
+export function localDir() {
+  return useLocalVideos() ? LOCAL_VIDEOS_DIR : UPLOAD_DIR;
+}
+
+function localUrl(file: string) {
+  const folder = useLocalVideos() ? "videos" : "uploads";
+  return `/${folder}/${encodeURIComponent(file)}`;
 }
 
 export function sanitizeFilename(name: string) {
@@ -87,17 +106,18 @@ export async function getVideoById(id: string): Promise<(VideoItem & { blobUrl: 
 
 async function listLocalVideos(): Promise<VideoItem[]> {
   await ensureUploadDir();
-  const files = await fs.readdir(UPLOAD_DIR);
+  const dir = localDir();
+  const files = await fs.readdir(dir);
 
   const items = await Promise.all(
     files
       .filter((file) => ALLOWED_EXTENSIONS.has(extensionOf(file)))
       .map(async (file) => {
-        const stats = await fs.stat(path.join(UPLOAD_DIR, file));
+        const stats = await fs.stat(path.join(dir, file));
         return {
           id: file,
           name: file,
-          url: `/uploads/${encodeURIComponent(file)}`,
+          url: localUrl(file),
           size: stats.size,
           createdAt: stats.mtime.toISOString(),
         } satisfies VideoItem;
@@ -121,6 +141,7 @@ async function listMongoVideos(): Promise<VideoItem[]> {
 }
 
 export async function listVideos(): Promise<VideoItem[]> {
+  if (useLocalVideos()) return listLocalVideos();
   if (hasMongo()) return listMongoVideos();
   return listLocalVideos();
 }
@@ -155,7 +176,7 @@ export async function createVideo(input: {
 }
 
 export async function deleteVideo(id: string): Promise<boolean> {
-  if (hasMongo()) {
+  if (!useLocalVideos() && hasMongo()) {
     if (!ObjectId.isValid(id)) return false;
     const db = await getDb();
     const collection = db.collection<VideoDoc>("videos");
@@ -178,7 +199,7 @@ export async function deleteVideo(id: string): Promise<boolean> {
     return false;
   }
   try {
-    await fs.unlink(path.join(UPLOAD_DIR, safeName));
+    await fs.unlink(path.join(localDir(), safeName));
     return true;
   } catch {
     return false;
@@ -186,5 +207,6 @@ export async function deleteVideo(id: string): Promise<boolean> {
 }
 
 export function usesCloudStorage() {
+  if (useLocalVideos()) return false;
   return hasMongo();
 }
